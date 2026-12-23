@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PoE2 build planner</title>
+<style>
+  :root { color-scheme: dark; --bg: #0c0e10; --panel: #15181b; --line: #2b3035; --text: #e4e2dc; --dim: #a09e97; --gold: #d9b56a; --bad: #ff8f7a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr) 340px; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+  #stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  canvas.over { cursor: pointer; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  label { display: grid; gap: 4px; color: var(--dim); font-size: 12px; }
+  input, select, textarea, button { font: inherit; font-size: 14px; color: var(--text); background: #1d2125; border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; width: 100%; min-width: 0; }
+  button { cursor: pointer; width: auto; white-space: nowrap; } button:disabled { opacity: .45; cursor: default; } button:hover:enabled { border-color: var(--dim); }
+  :focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+  textarea { resize: vertical; min-height: 72px; }
+  .row { display: flex; gap: 8px; align-items: end; } .row > label { flex: 1; min-width: 0; }
+  aside > * { flex-shrink: 0; }
+  h2 { font-size: 13px; margin: 0 0 6px; font-weight: 600; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; margin: 0; } dd { margin: 0; font-variant-numeric: tabular-nums; } dt { color: var(--dim); }
+  .bad { color: var(--bad); }
+  ul { list-style: none; margin: 0; padding: 0; } #totals li { padding: 3px 0; overflow-wrap: anywhere; }
+  #list button, #results button { display: block; width: 100%; text-align: left; white-space: normal; background: none; border: 0; border-radius: 4px; padding: 5px 6px; } #list button:hover, #results button:hover { background: #22272c; }
+  #list small, #results small { display: block; color: var(--dim); font-size: 12px; }
+  #find { position: absolute; top: 12px; left: 12px; width: min(320px, calc(100% - 24px)); }
+  #results { background: var(--panel); border-radius: 5px; margin-top: 4px; max-height: 50vh; overflow-y: auto; }
+  #tip { position: absolute; pointer-events: none; max-width: 340px; background: #101315f5; border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; visibility: hidden; }
+  #tip b { color: var(--gold); } #tip p { margin: 4px 0 0; white-space: pre-line; } #tip .dim { color: var(--dim); font-size: 12px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 18px; width: min(360px, calc(100vw - 32px)); } dialog::backdrop { background: #000a; }
+  dialog h2 { font-size: 16px; } dialog p { margin: 0 0 12px; color: var(--dim); } dialog input { margin-bottom: 12px; }
+  #status { color: var(--dim); font-size: 12px; min-height: 1.45em; margin: 0; }
+  @media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: 58dvh minmax(0, 1fr); } aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+<div id="stage">
+  <canvas aria-label="Passive skill tree. Use the search box to find and allocate passives by keyboard."></canvas>
+  <div id="find">
+    <input id="q" type="search" placeholder="Search passives or stats" aria-label="Search passives or stats">
+    <ul id="results"></ul>
+  </div>
+  <div id="tip"></div>
+</div>
+<aside>
+  <div class="row"><label>Profile <select id="profile"></select></label><button id="newprofile">New</button></div>
+  <div class="row"><label>Tree <select id="tree"></select></label><button id="newtree">New</button></div>
+  <div class="row"><button id="copy">Duplicate tree</button><button id="rename">Rename</button><button id="delete">Delete</button></div>
+  <label>Class <select id="class"></select></label>
+  <label>Ascendancy <select id="asc"></select></label>
+  <label>New attribute passives give <select id="attr"><option value="str">Strength</option><option value="dex">Dexterity</option><option value="int">Intelligence</option></select></label>
+  <div class="row"><button id="undo">Undo</button><button id="reset">Reset tree</button><button id="fit">Fit view</button></div>
+  <p id="status" role="status">Loading tree…</p>
+  <dl id="points"></dl>
+  <section><h2>Key passives</h2><ul id="list"></ul></section>
+  <section><h2>Stat totals</h2><ul id="totals"></ul></section>
+  <label>Notes <textarea id="notes"></textarea></label>
+</aside>
+<dialog id="ask" aria-labelledby="asktitle"><form method="dialog">
+  <h2 id="asktitle"></h2><p id="asktext"></p>
+  <input id="askname" maxlength="60" autocomplete="off" aria-labelledby="asktitle">
+  <div class="row"><button value="ok" id="askok"></button><button value="cancel" formnovalidate>Cancel</button></div>
+</form></dialog>
+<script type="module">
+import * as L from './logic.mjs';
+const $ = id => document.getElementById(id), canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+const json = async u => { const r = await fetch(u); if (!r.ok) throw new Error(u + ': ' + r.status); return r.json(); };
+const el = (tag, text, cls) => Object.assign(document.createElement(tag), { textContent: text ?? '', className: cls ?? '' });
+const status = s => { $('status').textContent = s; };
+const PX = 2; // tree units per sprite pixel (sprites are exported at half scale)
+
+// ---- sprites ----
+const sheets = {};
+async function sheet(name) {
+  if (sheets[name]) return;
+  sheets[name] = { frames: {} };
+  // ImageBitmap keeps the pixels decoded; an <img> this large can be decoded again on every draw.
+  const [meta, img] = await Promise.all([json(`tree/assets/${name}.json`), fetch(`tree/assets/${name}.webp`).then(r => r.blob()).then(createImageBitmap)]);
+  sheets[name] = { img, frames: meta.frames }; draw();
+}
+function sprite(name, key, x, y) {
+  const s = sheets[name], f = s?.frames[key]?.frame; if (!f) return;
+  const w = f.w * PX, h = f.h * PX;
+  if (x + w / 2 < box.x0 || x - w / 2 > box.x1 || y + h / 2 < box.y0 || y - h / 2 > box.y1) return;
+  ctx.drawImage(s.img, f.x, f.y, f.w, f.h, x - w / 2, y - h / 2, w, h);
+}
+
+// ---- state ----
+let t, build, slug, ver, scene, owned = new Set(), hover = null, preview = new Set(), hits = new Set(), undo = [];
+let view = { x: 0, y: 0, k: 0.12 }, box = {}, pending = false, saving = false;
+
+function apply(next, { keep = true, store = true } = {}) {
+  if (next === build) return;
+  if (keep && build) { undo.push(build); if (undo.length > 100) undo.shift(); }
+  build = next; owned = new Set(build.nodes);
+  layout(); panel(); setHover(null); find();
+  if (store) { pending = true; clearTimeout(apply.timer); apply.timer = setTimeout(save, 250); }
+}
+
+// Everything the canvas needs, recomputed only when the build changes.
+function layout() {
+  const cls = L.classOf(t, build), asc = L.ascOf(t, build), ascId = L.ascNodesId(build.ascendancy);
+  let dx = 0, dy = 0;
+  if (ascId) { // the export parks ascendancies at the rim; show the chosen one in the middle like the game
+    const own = [...t.nodes.values()].filter(n => n.ascendancyId === ascId), xs = own.map(n => n.x), ys = own.map(n => n.y);
+    dx = -(Math.min(...xs) + Math.max(...xs)) / 2; dy = -(Math.min(...ys) + Math.max(...ys)) / 2;
+  }
+  const at = new Map();
+  for (const [id, raw] of t.nodes) {
+    if (!L.visible(t, build, id) || raw.classStartIndex) continue;
+    const n = L.resolve(t, build, id), a = !!n.ascendancyId;
+    const r = n.isKeystone ? 68 : n.isNotable || a || n.isJewelSocket ? 50 : 34;
+    at.set(id, { id, n, x: n.x + (a ? dx : 0), y: n.y + (a ? dy : 0), a, r });
+  }
+  const edges = [];
+  for (const e of t.edges) {
+    const a = at.get(e.a), b = at.get(e.b);
+    if (!a || !b || a.n.isMastery || b.n.isMastery || a.n.hideConnection || b.n.hideConnection) continue;
+    const g = t.data.groups[a.n.group], ox = a.a ? dx : 0, oy = a.a ? dy : 0;
+    let c = null;
+    if (e.curve) c = e.curve.orbitX != null ? { x: e.curve.orbitX + ox, y: e.curve.orbitY + oy } : null;
+    else if (a.n.group === b.n.group && a.n.orbit === b.n.orbit && a.n.orbit) c = { x: g.x + ox, y: g.y + oy };
+    if (c) {
+      c.r = Math.hypot(a.x - c.x, a.y - c.y); c.from = Math.atan2(a.y - c.y, a.x - c.x); c.to = Math.atan2(b.y - c.y, b.x - c.x);
+      c.ccw = ((c.to - c.from + 2 * Math.PI) % (2 * Math.PI)) > Math.PI;
+    }
+    edges.push({ a, b, c });
+  }
+  const art = 'background-' + cls.name.toLowerCase(); sheet(art);
+  scene = { at, edges, art, artKey: `class${cls.name}:Class${asc?.art ?? 0}` };
+}
+
+// ---- drawing ----
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
+function paint() {
+  queued = false; if (!scene) return;
+  const dpr = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const k = view.k * dpr; ctx.setTransform(k, 0, 0, k, canvas.width / 2 - view.x * k, canvas.height / 2 - view.y * k);
+  box = { x0: view.x - w / 2 / view.k, x1: view.x + w / 2 / view.k, y0: view.y - h / 2 / view.k, y1: view.y + h / 2 / view.k };
+  ctx.globalAlpha = 0.55; sprite(scene.art, scene.artKey, 0, 0); ctx.globalAlpha = 1;
+  sprite('group-background', 'startNode:MainCircle', 0, 0);
+
+  const isOn = p => owned.has(p.id) || p.n.isAscendancyStart;
+  for (const p of scene.at.values()) if (p.n.isMastery) {
+    const on = [...t.adj.get(p.id)].some(x => owned.has(x)), s = on ? 'active' : 'disabled';
+    ctx.globalAlpha = on ? 1 : 0.6; sprite('mastery-effect-' + s, `masteryEffect${on ? 'Active' : 'Inactive'}:${p.n.activeEffectImage}`, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+  const layers = [[], [], []];
+  for (const e of scene.edges) {
+    const start = x => owned.has(x.id) || x.n.isAscendancyStart;
+    layers[start(e.a) && start(e.b) ? 2 : (preview.has(e.a.id) && (preview.has(e.b.id) || start(e.b))) || (preview.has(e.b.id) && start(e.a)) ? 1 : 0].push(e);
+  }
+  layers.forEach((list, i) => {
+    ctx.strokeStyle = ['#4a4d4c', '#8fb7d9', '#d9b56a'][i]; ctx.lineWidth = Math.max([8, 14, 14][i], [0.7, 1.5, 1.5][i] / view.k);
+    ctx.beginPath();
+    for (const { a, b, c } of list) {
+      if (Math.max(a.x, b.x) < box.x0 - 700 || Math.min(a.x, b.x) > box.x1 + 700 || Math.max(a.y, b.y) < box.y0 - 700 || Math.min(a.y, b.y) > box.y1 + 700) continue;
+      ctx.moveTo(a.x, a.y);
+      if (c) ctx.arc(c.x, c.y, c.r, c.from, c.to, c.ccw); else ctx.lineTo(b.x, b.y);
+    }
+    ctx.stroke();
+  });
+  for (const p of scene.at.values()) {
+    const { n, x, y } = p; if (n.isMastery || x < box.x0 - 150 || x > box.x1 + 150 || y < box.y0 - 150 || y > box.y1 + 150) continue;
+    const on = isOn(p), state = on ? 'Allocated' : preview.has(p.id) ? 'CanAllocate' : 'Unallocated';
+    if (n.isAscendancyStart) { sprite('frame', 'frame:AscendancyStartNode', x, y); continue; }
+    const kind = n.isKeystone ? 'keystone' : n.isNotable ? 'notable' : 'normal';
+    ctx.globalAlpha = n.unlockConstraint && !on && !n.unlockConstraint.nodes.every(i => owned.has(String(i))) ? 0.35 : 1;
+    if (!n.isJewelSocket) sprite(on ? 'skills' : 'skills-disabled', `${kind}${on ? 'Active' : 'Inactive'}:${n.icon}`, x, y);
+    const small = on ? 'PSSkillFrameActive' : preview.has(p.id) ? 'PSSkillFrameHighlighted' : 'PSSkillFrame';
+    sprite('frame', 'frame:' + (n.isKeystone ? 'KeystoneFrame' + state
+      : n.isJewelSocket ? 'JewelFrame' + state
+      : p.a ? (n.isNotable ? 'AscendancyFrameNotable' : 'AscendancyFrameNormal') + state
+      : n.isNotable ? 'NotableFrame' + state : small), x, y);
+    ctx.globalAlpha = 1;
+    if (hits.has(p.id) || hover === p.id) {
+      ctx.strokeStyle = hover === p.id ? '#fff' : '#ff6fae'; ctx.lineWidth = Math.max(8, 2 / view.k);
+      ctx.beginPath(); ctx.arc(x, y, Math.max(p.r + 22, 6 / view.k), 0, 7); ctx.stroke();
+    }
+  }
+}
+
+// ---- side panel ----
+function panel() {
+  const cls = L.classOf(t, build);
+  $('class').replaceChildren(...t.classes.map(c => new Option(c.name, c.name, false, c.name === cls.name)));
+  $('asc').replaceChildren(new Option('None', ''), ...cls.ascendancies.map(a => new Option(a.name, a.id, false, a.id === build.ascendancy)));
+  if (document.activeElement !== $('notes')) $('notes').value = build.notes;
+  $('undo').disabled = !undo.length;
+  const u = L.usage(t, build), a = L.attributes(t, build);
+  $('points').replaceChildren(...[['Passive points', `${u.passive} / ${u.max}`, u.passive > u.max], ['Ascendancy points', `${u.asc} / ${u.maxAsc}`, u.asc > u.maxAsc], ['Strength', a.str], ['Dexterity', a.dex], ['Intelligence', a.int]]
+    .flatMap(([k, v, bad]) => [el('dt', k), el('dd', bad ? v + ' (over)' : v, bad ? 'bad' : '')]));
+  const key = build.nodes.map(id => ({ id, node: L.resolve(t, build, id) })).filter(({ node: n }) => n.isKeystone || n.isNotable || n.isJewelSocket);
+  $('list').replaceChildren(...key.map(({ id, node }) => item(id, node, 'Show', () => focusNode(id))));
+  if (!key.length) $('list').append(el('li', 'Click a passive on the tree to allocate the shortest path to it.', 'dim'));
+  $('totals').replaceChildren(...L.statTotals(t, build).map(s => el('li', s)));
+}
+function item(id, n, verb, onclick) {
+  const li = el('li'), b = el('button', L.plain(n.name)); b.title = verb; b.append(el('small', n.stats.map(L.plain).join(' · '))); b.onclick = onclick; li.append(b); return li;
+}
+function focusNode(id) { const p = scene.at.get(id); if (!p) return; view = { x: p.x, y: p.y, k: Math.max(view.k, 0.3) }; setHover(id); draw(); }
+function find() {
+  const r = L.search(t, build, $('q').value); hits = new Set(r.map(h => h.id));
+  $('results').replaceChildren(...r.slice(0, 30).map(({ id, node }) => item(id, node, 'Show; press again to allocate', () => hover === id ? toggle(id) : focusNode(id))));
+  if ($('q').value.trim() && !r.length) $('results').append(el('li', 'No passives match.'));
+  draw();
+}
+
+// ---- interaction ----
+function setHover(id, x, y) {
+  if (id !== hover || !id) {
+    hover = id; preview = new Set(id ? L.findPath(t, build, id) ?? [] : []);
+    const tip = $('tip'); tip.style.visibility = id ? 'visible' : 'hidden'; canvas.classList.toggle('over', !!id);
+    if (id) {
+      const { n } = scene.at.get(id), path = L.findPath(t, build, id), opts = L.optionsOf(t.nodes.get(id));
+      tip.replaceChildren(el('b', L.plain(n.name)), ...n.stats.map(s => el('p', L.plain(s))));
+      tip.append(el('p', path === null ? 'Locked: needs another passive first' : path.length ? `${path.length} step${path.length > 1 ? 's' : ''} away` : 'Allocated. Click to remove' + (opts ? ', Shift+click to change choice' : ''), 'dim'));
+    }
+    draw();
+  }
+  if (id) {
+    const tip = $('tip'), p = scene.at.get(id), W = canvas.clientWidth, H = canvas.clientHeight;
+    x ??= (p.x - view.x) * view.k + W / 2; y ??= (p.y - view.y) * view.k + H / 2;
+    tip.style.left = Math.max(8, x + 18 + tip.offsetWidth > W ? x - 18 - tip.offsetWidth : x + 18) + 'px';
+    tip.style.top = Math.max(8, Math.min(y + 18, H - tip.offsetHeight - 8)) + 'px';
+  }
+}
+function toggle(id, cycle) {
+  if (!owned.has(id)) {
+    if (L.findPath(t, build, id) === null) return status('That passive is locked until its requirement is allocated.');
+    return apply(L.allocate(t, build, id, $('attr').value));
+  }
+  const opts = L.optionsOf(t.nodes.get(id));
+  if (cycle && opts) return apply({ ...build, choices: { ...build.choices, [id]: opts[(opts.indexOf(build.choices[id]) + 1) % opts.length] } });
+  apply(L.deallocate(t, build, id));
+}
+const world = e => { const r = canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top; return { sx, sy, x: view.x + (sx - r.width / 2) / view.k, y: view.y + (sy - r.height / 2) / view.k }; };
+function pick(m) {
+  let best = null, d = Infinity;
+  for (const p of scene.at.values()) {
+    if (p.n.isMastery || p.n.isAscendancyStart) continue;
+    const q = Math.hypot(p.x - m.x, p.y - m.y);
+    if (q < Math.max(p.r + 10, 5 / view.k) && q < d) { d = q; best = p.id; }
+  }
+  return best;
+}
+let drag = null;
+canvas.onpointerdown = e => { if (e.button) return; canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; };
+canvas.onpointermove = e => {
+  if (!scene) return;
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; view.x = drag.vx - dx / view.k; view.y = drag.vy - dy / view.k; setHover(null); }
+    return;
+  }
+  const m = world(e); setHover(pick(m), m.sx, m.sy);
+};
+canvas.onpointerup = e => { const d = drag; drag = null; if (d && !d.moved && scene) { const id = pick(world(e)); if (id) toggle(id, e.shiftKey); } };
+canvas.onpointercancel = () => { drag = null; };
+canvas.onpointerleave = () => { if (scene && !drag) setHover(null); };
+canvas.addEventListener('wheel', e => {
+  e.preventDefault(); const m = world(e), k = Math.min(1.2, Math.max(0.012, view.k * Math.exp(-e.deltaY * 0.0015)));
+  view = { k, x: m.x - (m.x - view.x) * view.k / k, y: m.y - (m.y - view.y) * view.k / k }; draw();
+}, { passive: false });
+function fit() {
+  const pts = build.nodes.length ? build.nodes.map(id => scene.at.get(id)).filter(Boolean) : [...scene.at.values()];
+  const xs = [-1500, 1500, ...pts.map(p => p.x)], ys = [-1500, 1500, ...pts.map(p => p.y)];
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  view = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, k: Math.min(canvas.clientWidth / (x1 - x0 + 600), canvas.clientHeight / (y1 - y0 + 600), 0.5) }; draw();
+}
+const back = () => { if (undo.length) apply(undo.pop(), { keep: false }); };
+addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === 'z' && !/INPUT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); back(); } });
+new ResizeObserver(draw).observe(canvas);
+$('undo').onclick = back; $('fit').onclick = fit; $('q').oninput = find;
+$('reset').onclick = () => { if (build.nodes.length) apply({ ...build, nodes: [], choices: {} }); };
+$('class').onchange = e => apply(L.prune(t, { ...build, class: e.target.value, ascendancy: null }));
+$('asc').onchange = e => apply(L.prune(t, { ...build, ascendancy: e.target.value || null }));
+$('notes').oninput = e => apply({ ...build, notes: e.target.value }, { keep: false });
+
+// ---- files shared with Claude: builds/<profile>/<tree>.json ----
+const url = id => '/builds/' + id.split('/').map(encodeURIComponent).join('/');
+const put = (id, match, b) => fetch(url(id), { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': match }, body: JSON.stringify(b) });
+let library = [];
+const inProfile = p => library.find(x => x.profile === p)?.trees ?? [];
+
+async function save() {
+  if (saving) return; // the loop below picks up later edits
+  saving = true;
+  try {
+    while (pending) {
+      pending = false;
+      const r = await put(slug, ver, build);
+      if (r.status === 409) { await load(slug); status('This tree also changed outside the page, so that version was loaded. Undo restores yours.'); break; }
+      if (!r.ok) throw new Error('save failed: ' + r.status);
+      ver = r.headers.get('ETag'); status(`Saved to ${slug}`);
+    }
+  } catch { pending = true; status('Not saved. Is the server still running? Retrying.'); }
+  saving = false;
+}
+async function load(id) {
+  const r = await fetch(url(id)); if (!r.ok) throw new Error('Could not open ' + id);
+  const { build: b, dropped } = L.normalize(t, await r.json());
+  if (id !== slug) { undo = []; build = null; }
+  slug = id; ver = r.headers.get('ETag'); pending = false; history.replaceState(null, '', '#' + encodeURI(id));
+  apply(b, { store: false }); menus();
+  status(dropped.length ? `${dropped.length} unknown or disconnected passives were ignored.` : `Opened ${id}`);
+}
+function menus() {
+  const [profile, tree] = (slug ?? '/').split('/');
+  $('profile').replaceChildren(...library.map(p => new Option(p.profile, p.profile, false, p.profile === profile)));
+  $('tree').replaceChildren(...inProfile(profile).map(x => new Option(x.name, x.id, false, x.id === tree)));
+}
+async function refresh() {
+  const next = await json('/builds');
+  if (JSON.stringify(next) !== JSON.stringify(library)) { library = next; menus(); }
+}
+// Never overwrites: a taken name gets -2, -3, ...
+async function create(profile, name, b) {
+  const base = L.toSlug(name); if (!base) throw new Error('Use at least one letter or number in the name.');
+  for (let i = 1; i < 100; i++) {
+    const id = `${profile}/${base}${i > 1 ? '-' + i : ''}`, r = await put(id, 'new', { ...b, name });
+    if (r.status === 409) continue;
+    if (!r.ok) throw new Error('Could not create ' + name);
+    await refresh(); await load(id); return;
+  }
+  throw new Error('Too many trees with that name.');
+}
+const empty = () => ({ name: '', class: build?.class ?? t.classes[0].name, ascendancy: build?.ascendancy ?? null, nodes: [], choices: {}, notes: '' });
+const flush = async () => { clearTimeout(apply.timer); while (saving) await new Promise(r => setTimeout(r, 30)); await save(); if (pending) throw new Error('The current tree is not saved yet, so it stays open.'); };
+const guard = f => async (...a) => { try { await f(...a); } catch (e) { menus(); status(e.message); } };
+// Resolves to the entered name (or true when no name is needed), or null if cancelled.
+function ask(title, { text = '', name = null, ok = 'Create' } = {}) {
+  $('asktitle').textContent = title; $('asktext').textContent = text; $('asktext').hidden = !text; $('askok').textContent = ok;
+  const input = $('askname'), d = $('ask'); input.hidden = name === null; input.required = name !== null; input.value = name ?? '';
+  d.showModal(); if (name !== null) input.select();
+  // Read the answer on submit: the "close" event can arrive late, after another dialog has reused this form.
+  return new Promise(done => {
+    d.querySelector('form').onsubmit = e => done(e.submitter?.value !== 'ok' ? null : name === null ? true : input.value.trim() || null);
+    d.oncancel = () => done(null);
+  });
+}
+const open = async id => { await flush(); await load(id); fit(); };
+$('profile').onchange = guard(e => open(`${e.target.value}/${inProfile(e.target.value)[0].id}`));
+$('tree').onchange = guard(e => open(`${slug.split('/')[0]}/${e.target.value}`));
+$('newprofile').onclick = guard(async () => {
+  const name = await ask('New profile', { text: 'A profile holds all the trees for one character.', name: '' }); if (!name) return;
+  const id = L.toSlug(name); if (!id) throw new Error('Use at least one letter or number in the name.');
+  await flush(); await refresh();
+  if (inProfile(id).length) throw new Error('A profile with that name already exists.');
+  await create(id, 'Main', { ...empty() }); fit();
+});
+$('newtree').onclick = guard(async () => {
+  const name = await ask('New tree', { text: 'Starts empty. Your other trees are not changed.', name: '' }); if (!name) return;
+  await flush(); await create(slug.split('/')[0], name, empty()); fit();
+});
+$('copy').onclick = guard(async () => {
+  const name = await ask('Duplicate tree', { text: 'Opens the copy. The original stays as it is.', name: build.name + ' copy', ok: 'Duplicate' }); if (!name) return;
+  await flush(); await create(slug.split('/')[0], name, build);
+});
+$('rename').onclick = guard(async () => {
+  const name = await ask('Rename tree', { name: build.name, ok: 'Rename' }); if (!name) return;
+  apply({ ...build, name }); await flush(); await refresh();
+});
+$('delete').onclick = guard(async () => {
+  if (!await ask(`Delete “${build.name}”?`, { text: 'It moves to builds/.trash, so it can be recovered.', ok: 'Delete' })) return;
+  await flush();
+  const r = await fetch(url(slug), { method: 'DELETE', headers: { 'If-Match': ver } });
+  if (!r.ok) throw new Error('Not deleted: the tree changed outside the page.');
+  const profile = slug.split('/')[0]; await refresh();
+  const next = inProfile(profile)[0] ? `${profile}/${inProfile(profile)[0].id}` : library[0] && `${library[0].profile}/${library[0].trees[0].id}`;
+  if (next) await load(next); else await create('my-first-profile', 'Main', empty());
+  fit(); status('Deleted. A copy is in builds/.trash.');
+});
+setInterval(async () => {
+  if (!slug || saving) return;
+  if (pending) return save();
+  try {
+    await refresh();
+    const seen = ver, id = slug, r = await fetch(url(id));
+    if ($('status').textContent.startsWith('Lost contact')) status('Reconnected.');
+    if (r.ok && !pending && !saving && id === slug && ver === seen && r.headers.get('ETag') !== ver) { await load(id); status('Updated by Claude. Undo restores the previous version.'); }
+  } catch { status('Lost contact with the server.'); }
+}, 2000);
+
+try {
+  t = L.createTree(await json('tree/data.json'));
+  for (const s of ['frame', 'skills', 'skills-disabled', 'mastery-effect-active', 'mastery-effect-disabled', 'group-background']) sheet(s);
+  await refresh();
+  const all = library.flatMap(p => p.trees.map(x => `${p.profile}/${x.id}`)); let want = ''; try { want = decodeURIComponent(location.hash.slice(1)); } catch { /* bad link */ }
+  if (all.length) { await load(all.includes(want) ? want : all[0]); fit(); } else { await create('my-first-profile', 'Main', empty()); fit(); }
+} catch (e) { status('Could not start: ' + e.message); }
+</script>
+</html>

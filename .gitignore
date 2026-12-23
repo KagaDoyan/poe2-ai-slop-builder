@@ -1,0 +1,6 @@
+.DS_Store
+.claude/
+# GGG's data and art: downloaded, not redistributed (see README)
+poe2-planner/tree/
+poe2-planner/builds/.trash/
+*.tmp
