@@ -15,7 +15,7 @@
   input, select, textarea, button { font: inherit; font-size: 14px; color: var(--text); background: #1d2125; border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; width: 100%; min-width: 0; }
   button { cursor: pointer; width: auto; white-space: nowrap; } button:disabled { opacity: .45; cursor: default; } button:hover:enabled { border-color: var(--dim); }
   :focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
-  textarea { resize: vertical; min-height: 72px; }
+  textarea { resize: vertical; min-height: 72px; max-height: 70vh; field-sizing: content; line-height: 1.5; }
   .row { display: flex; gap: 8px; align-items: end; } .row > label { flex: 1; min-width: 0; }
   aside > * { flex-shrink: 0; }
   h2 { font-size: 13px; margin: 0 0 6px; font-weight: 600; }

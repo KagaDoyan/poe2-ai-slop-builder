@@ -11,7 +11,8 @@ node cli.mjs copy <build> <new tree name...>   prints the copy's id
 node cli.mjs show <build>
 node cli.mjs search <build> <words...>      ids, stats and point cost from the current tree
 node cli.mjs add <build> <id[=str|dex|int|variant]...>   allocates the shortest path
-node cli.mjs remove <build> <id...>`;
+node cli.mjs remove <build> <id...>
+node cli.mjs note <build> < file.txt        replaces the build's notes`;
 const root = process.env.BUILDS_DIR || here + '/builds';
 if (cmd === 'list') {
   for (const p of readdirSync(root).filter(p => L.SLUG.test(p.normalize('NFC')))) for (const f of readdirSync(`${root}/${p}`).filter(f => f.endsWith('.json'))) {
@@ -54,8 +55,9 @@ if (cmd === 'add') for (const a of args) {
   b = L.allocate(t, b, id, ['str', 'dex', 'int'].includes(pick) ? pick : 'str');
   if (pick && L.optionsOf(t.nodes.get(id))?.includes(pick)) b.choices[id] = pick;
 } else if (cmd === 'remove') for (const id of args) b = L.deallocate(t, b, id);
+else if (cmd === 'note') b = { ...b, notes: readFileSync(0, 'utf8').trim() };
 else if (!['new', 'show', 'copy'].includes(cmd)) die(USAGE);
-if (cmd === 'add' || cmd === 'remove') save(b);
+if (['add', 'remove', 'note'].includes(cmd)) save(b);
 
 const u = L.usage(t, b), at = L.attributes(t, b);
 console.log(`${b.name}: ${b.class} / ${L.ascOf(t, b)?.name ?? 'no ascendancy'}  passives ${u.passive}/${u.max}  ascendancy ${u.asc}/${u.maxAsc}  str ${at.str} dex ${at.dex} int ${at.int}`);
